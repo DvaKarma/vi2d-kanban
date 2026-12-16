@@ -22,6 +22,11 @@ const FILTRO_LABELS: Record<Filtro, string> = {
   igor: 'Igor',
 }
 
+function telaNaUrl() {
+  if (typeof window === 'undefined') return null
+  return new URLSearchParams(window.location.search).get('v')
+}
+
 function useIsMobile(breakpointPx = 768) {
   const [isMobile, setIsMobile] = useState(false)
   useEffect(() => {
@@ -37,8 +42,9 @@ function useIsMobile(breakpointPx = 768) {
 export default function KanbanBoard({ usuario, onSair }: { usuario: Usuario; onSair: () => void }) {
   const [trocandoSenha, setTrocandoSenha] = useState(false)
   const [filtro, setFiltro] = useState<Filtro>('todos')
-  const [showArchive, setShowArchive] = useState(false)
-  const [showAgenda, setShowAgenda] = useState(false)
+  // A tela aberta fica na URL (?v=agenda / ?v=arquivo) para o F5 voltar ao mesmo lugar.
+  const [showArchive, setShowArchive] = useState(() => telaNaUrl() === 'arquivo')
+  const [showAgenda, setShowAgenda] = useState(() => telaNaUrl() === 'agenda')
   const [tasks, setTasks] = useState<Task[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
@@ -69,13 +75,25 @@ export default function KanbanBoard({ usuario, onSair }: { usuario: Usuario; onS
 
   useEffect(() => { fetchTasks() }, [fetchTasks])
 
+  useEffect(() => {
+    const url = new URL(window.location.href)
+    const v = showAgenda ? 'agenda' : showArchive ? 'arquivo' : null
+    if (v) url.searchParams.set('v', v)
+    else url.searchParams.delete('v')
+    if (!showAgenda) { url.searchParams.delete('modo'); url.searchParams.delete('data') }
+    if (url.href !== window.location.href) window.history.replaceState(null, '', url)
+  }, [showAgenda, showArchive])
+
   const visibleTasks = tasks.filter(t =>
     t.title.toLowerCase().includes(search.trim().toLowerCase())
   )
 
+  // No quadro, "nao_concluido" esconde reunioes vindas da agenda (canceladas ou remarcadas,
+  // pareciam duplicadas). So na tela: continuam na API e no Arquivo.
   const tasksByColumn = (col: ColumnName) =>
     visibleTasks
       .filter(t => t.column_name === col)
+      .filter(t => col !== 'nao_concluido' || !(t.description ?? '').includes('[agenda:'))
       .sort((a, b) => a.position - b.position)
 
   const onDragEnd = async (result: DropResult) => {

@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import FullCalendar from '@fullcalendar/react'
 import dayGridPlugin from '@fullcalendar/daygrid'
 import timeGridPlugin from '@fullcalendar/timegrid'
@@ -18,6 +18,19 @@ import {
 
 const CAMADAS_LS = 'vi2d_cal_camadas'
 const TODAS = ORIGENS.map(o => o.id)
+const MODOS = ['dayGridMonth', 'timeGridWeek', 'timeGridDay', 'listWeek']
+const RECARGA_MS = 5 * 60 * 1000
+
+// Modo de visao e data ficam na URL (?modo=&data=) para o F5 voltar ao mesmo lugar.
+function lerUrl() {
+  const q = new URLSearchParams(window.location.search)
+  const modo = q.get('modo')
+  const data = q.get('data')
+  return {
+    modo: modo && MODOS.includes(modo) ? modo : null,
+    data: data && /^\d{4}-\d{2}-\d{2}$/.test(data) ? data : undefined,
+  }
+}
 
 function lerCamadas(): Origem[] {
   try {
@@ -49,6 +62,8 @@ export default function AgendaView({ tasks, isMobile, usuario, onOpenTask }: Pro
   const [erro, setErro] = useState('')
   const [carregando, setCarregando] = useState(false)
   const [aberto, setAberto] = useState<ItemAgenda | null>(null)
+  const [atualizadoEm, setAtualizadoEm] = useState<Date | null>(null)
+  const [inicial] = useState(lerUrl)
 
   useEffect(() => { setCamadas(lerCamadas()) }, [])
 
@@ -60,6 +75,7 @@ export default function AgendaView({ tasks, isMobile, usuario, onOpenTask }: Pro
       const r = await buscarAgenda(range.de, range.ate)
       setItens(r.itens)
       setAvisos(r.avisos)
+      setAtualizadoEm(new Date())
     } catch {
       setErro('Não foi possível carregar a agenda. Verifique se o servidor está online.')
     } finally {
@@ -68,6 +84,28 @@ export default function AgendaView({ tasks, isMobile, usuario, onOpenTask }: Pro
   }, [range])
 
   useEffect(() => { carregar() }, [carregar])
+
+  // Recarrega sozinho a cada 5 min com a aba visivel, e na hora quando a aba volta a ficar visivel.
+  const carregarRef = useRef(carregar)
+  carregarRef.current = carregar
+  const ultimaRef = useRef(0)
+  useEffect(() => { if (atualizadoEm) ultimaRef.current = atualizadoEm.getTime() }, [atualizadoEm])
+  useEffect(() => {
+    const visivel = () => document.visibilityState === 'visible'
+    const timer = setInterval(() => { if (visivel()) carregarRef.current() }, RECARGA_MS)
+    const aoVoltar = () => {
+      if (!visivel() || Date.now() - ultimaRef.current < 30_000) return
+      ultimaRef.current = Date.now()
+      carregarRef.current()
+    }
+    document.addEventListener('visibilitychange', aoVoltar)
+    window.addEventListener('focus', aoVoltar)
+    return () => {
+      clearInterval(timer)
+      document.removeEventListener('visibilitychange', aoVoltar)
+      window.removeEventListener('focus', aoVoltar)
+    }
+  }, [])
 
   const alternar = (o: Origem) => {
     setCamadas(atual => {
@@ -102,6 +140,10 @@ export default function AgendaView({ tasks, isMobile, usuario, onOpenTask }: Pro
     const de = format(a.start, 'yyyy-MM-dd')
     const ate = format(addDays(a.end, -1), 'yyyy-MM-dd')
     setRange(r => (r && r.de === de && r.ate === ate ? r : { de, ate }))
+    const url = new URL(window.location.href)
+    url.searchParams.set('modo', a.view.type)
+    url.searchParams.set('data', format(a.view.currentStart, 'yyyy-MM-dd'))
+    if (url.href !== window.location.href) window.history.replaceState(null, '', url)
   }
 
   const aoClicar = (a: EventClickArg) => {
@@ -132,6 +174,11 @@ export default function AgendaView({ tasks, isMobile, usuario, onOpenTask }: Pro
           )
         })}
         <div className="ml-auto flex items-center gap-1">
+          {atualizadoEm && (
+            <span className="text-[11px] text-[#7a9bbf]/70" title="A agenda recarrega sozinha a cada 5 minutos">
+              atualizado às {format(atualizadoEm, 'HH:mm')}
+            </span>
+          )}
           <button onClick={carregar} disabled={carregando} title="Recarregar agenda"
             className="p-1.5 rounded-lg text-[#7a9bbf] hover:text-[#00e5ff] disabled:opacity-40">
             <RefreshCw size={14} className={carregando ? 'animate-spin' : ''} />
@@ -150,7 +197,8 @@ export default function AgendaView({ tasks, isMobile, usuario, onOpenTask }: Pro
         <FullCalendar
           plugins={[dayGridPlugin, timeGridPlugin, listPlugin]}
           locale={ptBr}
-          initialView={isMobile ? 'listWeek' : 'timeGridWeek'}
+          initialView={inicial.modo ?? (isMobile ? 'listWeek' : 'timeGridWeek')}
+          initialDate={inicial.data}
           headerToolbar={isMobile
             ? { left: 'prev,next', center: 'title', right: 'today' }
             : { left: 'prev,next today', center: 'title', right: 'dayGridMonth,timeGridWeek,timeGridDay,listWeek' }}
